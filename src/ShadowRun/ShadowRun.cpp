@@ -16,7 +16,7 @@ void optimized_zero_memory(void* ptr, size_t size) {
 #pragma optimize("", on)
 
 HANDLE hStopEvent = NULL;
-static size_t threadCount = 0;
+static HANDLE hWorkerThread = NULL;
 static HWND hNotifyWindow = NULL;
 
 static void NotifyDone(int result)
@@ -87,7 +87,6 @@ static DWORD WINAPI ShadowThread(LPVOID lpParam)
 		return 0;
 	}
 
-	InterlockedIncrement((LONG*)&threadCount);
 
 	HANDLE hFile = CreateFileW(filePath, DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
 		NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -100,7 +99,6 @@ static DWORD WINAPI ShadowThread(LPVOID lpParam)
 			TerminateProcess(hProcess, 0);
 		HeapFree(GetProcessHeap(), 0, fileData);
 		CloseHandle(hProcess);
-		InterlockedDecrement((LONG*)&threadCount);
 		NotifyDone(SHADOW_SKIPPED);
 		return 0;
 	}
@@ -122,7 +120,6 @@ static DWORD WINAPI ShadowThread(LPVOID lpParam)
 		HeapFree(GetProcessHeap(), 0, fileData);
 		CloseHandle(hFile);
 		CloseHandle(hProcess);
-		InterlockedDecrement((LONG*)&threadCount);
 		NotifyDone(SHADOW_SKIPPED);
 		return 0;
 	}
@@ -139,7 +136,6 @@ static DWORD WINAPI ShadowThread(LPVOID lpParam)
 		HeapFree(GetProcessHeap(), 0, fileData);
 		CloseHandle(hFile);
 		CloseHandle(hProcess);
-		InterlockedDecrement((LONG*)&threadCount);
 		NotifyDone(SHADOW_SKIPPED);
 		return 0;
 	}
@@ -157,7 +153,6 @@ static DWORD WINAPI ShadowThread(LPVOID lpParam)
 		HeapFree(GetProcessHeap(), 0, fileData);
 		CloseHandle(hFile);
 		CloseHandle(hProcess);
-		InterlockedDecrement((LONG*)&threadCount);
 		NotifyDone(SHADOW_SKIPPED);
 		return 0;
 	}
@@ -209,7 +204,6 @@ static DWORD WINAPI ShadowThread(LPVOID lpParam)
 	}
 
 	HeapFree(GetProcessHeap(), 0, fileData);
-	InterlockedDecrement((LONG*)&threadCount);
 
 	if (!restored)
 	{
@@ -226,10 +220,19 @@ static DWORD WINAPI ShadowThread(LPVOID lpParam)
 
 bool ShadowRun(wchar_t* cmdLine, HWND hwnd)
 {
+	if (hWorkerThread) {
+		WaitForSingleObject(hWorkerThread, INFINITE);
+		CloseHandle(hWorkerThread);
+		hWorkerThread = NULL;
+	}
 	hNotifyWindow = hwnd;
 
 	if (!hStopEvent)
 		hStopEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+	if (!hStopEvent) {
+		MessageBoxW(hwnd, L"Could not initialize the session.", L"Error", MB_OK | MB_ICONERROR);
+		return false;
+	}
 
 	STARTUPINFOW si = { sizeof(si) };
 	PROCESS_INFORMATION pi = { 0 };
@@ -242,9 +245,12 @@ bool ShadowRun(wchar_t* cmdLine, HWND hwnd)
 	}
 	CloseHandle(pi.hThread);
 
-	if (!CreateThread(NULL, 0, ShadowThread, pi.hProcess, 0, NULL))
+	hWorkerThread = CreateThread(NULL, 0, ShadowThread, pi.hProcess, 0, NULL);
+	if (!hWorkerThread)
 	{
 		CloseHandle(pi.hProcess);
+		MessageBoxW(hwnd, L"The process started, but monitoring could not start. Its executable was not modified.",
+			L"Error", MB_OK | MB_ICONERROR);
 		return false;
 	}
 
@@ -253,7 +259,16 @@ bool ShadowRun(wchar_t* cmdLine, HWND hwnd)
 
 void ShadowStop()
 {
-	SetEvent(hStopEvent);
-	while (threadCount > 0)
-		Sleep(10);
+	if (hStopEvent)
+		SetEvent(hStopEvent);
+	// Join the actual worker, including startup and any final error dialog.
+	if (hWorkerThread) {
+		WaitForSingleObject(hWorkerThread, INFINITE);
+		CloseHandle(hWorkerThread);
+		hWorkerThread = NULL;
+	}
+	if (hStopEvent) {
+		CloseHandle(hStopEvent);
+		hStopEvent = NULL;
+	}
 }

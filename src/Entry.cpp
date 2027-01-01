@@ -28,12 +28,13 @@ extern bool isRunning;
 #pragma comment(linker,"\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
 #define ID_EDIT   101
-#define ID_BUTTON 102
+#define ID_BUTTON IDOK
 #define ID_STATUS 103
 
 HWND hEdit;
 HWND hButton;
 HWND hStatus;
+static bool sessionActive = false;
 
 static HFONT CreateUiFont(int height)
 {
@@ -50,19 +51,19 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         HFONT hFont = CreateUiFont(-18);
         HFONT hSmallFont = CreateUiFont(-12);
 
-        HWND hLabel = CreateWindowExW(0, L"STATIC", L"Command line:",
+        HWND hLabel = CreateWindowExW(0, L"STATIC", L"&Command line:",
             WS_CHILD | WS_VISIBLE,
             18, 12, 480, 18, hwnd, NULL, NULL, NULL);
         SendMessageW(hLabel, WM_SETFONT, (WPARAM)hSmallFont, TRUE);
 
         hEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
             18, 34, 480, 36, hwnd, (HMENU)ID_EDIT, NULL, NULL);
         SendMessageW(hEdit, WM_SETFONT, (WPARAM)hFont, TRUE);
         SendMessageW(hEdit, EM_SETCUEBANNER, (WPARAM)TRUE, (LPARAM)L"e.g. cmd.exe /c whoami");
 
         hButton = CreateWindowExW(0, L"BUTTON", L"Run",
-            WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
             378, 82, 120, 37, hwnd, (HMENU)ID_BUTTON, NULL, NULL);
         SendMessageW(hButton, WM_SETFONT, (WPARAM)hFont, TRUE);
 
@@ -74,38 +75,47 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     case WM_COMMAND: {
         if (LOWORD(wParam) == ID_BUTTON) {
+            if (sessionActive)
+                break;
+
             wchar_t cmdLine[MAX_PATH];
+            if (GetWindowTextLengthW(hEdit) >= MAX_PATH) {
+                SetWindowTextW(hStatus, L"Command too long (maximum 259 characters).");
+                SetFocus(hEdit);
+                break;
+            }
 
             if (GetWindowTextW(hEdit, cmdLine, MAX_PATH) == 0) {
                 SetWindowTextW(hStatus, L"Enter a command line first.");
                 break;
             }
 
+            sessionActive = true;
             EnableWindow(hButton, FALSE);
             SetWindowTextW(hStatus, L"Launching...");
 
             if (!ShadowRun(cmdLine, hwnd)) {
+                sessionActive = false;
                 EnableWindow(hButton, TRUE);
-                SetWindowTextW(hStatus, L"Launch failed (see error dialog).");
+                SetWindowTextW(hStatus, L"Session could not start. See error dialog.");
             } else {
-                wchar_t status[512];
-                wsprintfW(status, L"Running: %s", cmdLine);
-                SetWindowTextW(hStatus, status);
+                SetWindowTextW(hStatus, L"Process launched; waiting for completion.");
             }
         }
         break;
     }
     case WM_SHADOW_DONE: {
+        sessionActive = false;
         EnableWindow(hButton, TRUE);
         switch (LOWORD(wParam)) {
         case SHADOW_RESTORED:
             SetWindowTextW(hStatus, L"Process exited - executable restored.");
             break;
         case SHADOW_RESTORE_FAILED:
-            SetWindowTextW(hStatus, L"Process exited - restore failed (see error dialog).");
+            SetWindowTextW(hStatus, L"Restore failed. See error dialog.");
             break;
         default:
-            SetWindowTextW(hStatus, L"Process exited - not shadowed.");
+            SetWindowTextW(hStatus, L"Executable not shadowed. See error dialog.");
             break;
         }
         break;
@@ -149,6 +159,7 @@ void Entry()
 
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);
+    SetFocus(hEdit);
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0)) {
